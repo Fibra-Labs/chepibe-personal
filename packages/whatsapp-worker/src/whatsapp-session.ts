@@ -4,6 +4,7 @@ import makeWASocket, {
   type AuthenticationState,
   BufferJSON,
   downloadMediaMessage,
+  fetchLatestWaWebVersion,
   initAuthCreds,
   makeCacheableSignalKeyStore,
   type WASocket,
@@ -483,7 +484,7 @@ export class WhatsAppSession {
 
   private async setupSocketAndSession(logMessage: string): Promise<Result<{ socket: WASocket; saveCredentials: () => Promise<void> }, Error>> {
     const { creds, saveCredentials } = await this.loadOrCreateAuthState();
-    const version: [number, number, number] = [2, 3000, 1037641644];
+    const { version } = await fetchLatestWaWebVersion();
 
     const keyStore = new SignalKeyStore(this.sessionId, this.db, this.client, this.logger);
     this.keyStore = keyStore;
