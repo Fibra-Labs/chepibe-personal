@@ -88,7 +88,7 @@ flowchart LR
 
 ### Requisitos
 
-- [Node.js](https://nodejs.org/) >= 25
+- [Node.js](https://nodejs.org/) >= 26
 - [pnpm](https://pnpm.io/) >= 9
 - [API key de Groq](https://console.groq.com/)
 
