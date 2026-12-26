@@ -335,31 +335,14 @@ Causado por serialización incorrecta de Buffers. Solución: usar `BufferJSON.re
 - Verificar que creds se guardaron en `whatsapp_sessions`
 - Si la DB se borró, requiere re-escanear QR
 
-## Patches (Solución a Bugs Conocidos)
+## Versión de Baileys
 
-Baileys v7.0.0-rc10, la versión actual de esta librería, aún contiene algunos errores conocidos. Para solucionarlos, `packages/whatsapp-worker/patch-baileys.sh` aplica automáticamente los siguientes cambios sobre la librería en `node_modules` después de ejecutar `pnpm install`.
+Esta librería usa `@whiskeysockets/baileys@^7.3.1`. Las versiones anteriores (7.0.0-rc10) necesitaban `packages/whatsapp-worker/patch-baileys.sh` para corregir bugs del handshake y del payload de login. Baileys 7.3.1 incluye esas correcciones y los parches se eliminaron.
 
-### Parche 1: Eliminar `lidDbMigrated` del payload
-**Archivo:** `lib/Utils/validate-connection.js`
-**Problema:** La propiedad booleana `lidDbMigrated` es agregada por Baileys, pero no es reconocida correctamente por el servidor y puede causar rechazo de autenticación o sincronización.
-**Solución:** Se elimina la línea que asigna `false` a dicha propiedad.
+Configuración relevante en `packages/whatsapp-worker/src/whatsapp-session.ts`:
 
-### Parche 2: Eliminar `await` en `noise.finishInit()`
-**Archivo:** `lib/Socket/socket.js`
-**Problema:** La función `noise.finishInit()` es síncrona, pero el código la envuelve en `await`. Esto genera una condición de carrera (race condition) que interrumpe el handshake y resulta en desconexiones inmediatas o ciclos de reconexión erráticos.
-**Solución:** Se reemplaza `await noise.finishInit();` por `noise.finishInit();`.
-
-### Parche 3: Cambiar `Platform.WEB` por `Platform.MACOS`
-**Archivo:** `lib/Utils/validate-connection.js`
-**Problema:** WhatsApp despreció (deprecated) la identificación `WEB` en favor de `MACOS` o `IOS` para la mayoría de sus flujos de autenticación modernos. Enviar `WEB` puede activar comprobaciones de seguridad y provocar desconexiones espontáneas.
-**Solución:** Se reemplaza cualquier referencia a `Platform.WEB` por `Platform.MACOS`.
-
-### Integración en Docker
-El script se ejecuta automáticamente en el `Dockerfile` del web:
-```dockerfile
-RUN chmod +x ./packages/whatsapp-worker/patch-baileys.sh && \
-    ./packages/whatsapp-worker/patch-baileys.sh
-```
+- El logger de Baileys se silencia con `this.logger.child({ baileys: true }, { level: 'silent' })`. El nivel va en el segundo argumento de `child()`; pino ignora `level` dentro de los bindings.
+- `msgRetryCounterCache` se mantiene en la instancia de `WhatsAppSession` y se comparte entre sockets. Así el contador de reintentos sobrevive a las reconexiones y Baileys puede recrear la sesión de Signal e incluir el bundle de prekeys en el recibo de retry.
 
 ## Recursos
 

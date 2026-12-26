@@ -139,5 +139,112 @@ describe('SignalKeyStore', () => {
 
       await store2.destroy();
     });
+
+    it('stores and retrieves message-secret records', async () => {
+      const secret = {
+        secret: Buffer.from('0123456789abcdef0123456789abcdef'),
+        timestampS: 1798301127,
+      };
+      await store.set({
+        'message-secret': { '207661769433137_1.0_AC10BC75C311963FC7C53F5267B07F69': secret },
+      });
+      await store.forceFlush();
+
+      const result = await store.get('message-secret', ['207661769433137_1.0_AC10BC75C311963FC7C53F5267B07F69']);
+      expect(result['207661769433137_1.0_AC10BC75C311963FC7C53F5267B07F69']).toEqual(secret);
+    });
+  });
+
+  describe('listIds()', () => {
+    it('lists ids of a type from the in-memory cache before flush', async () => {
+      const testKey = { public: Buffer.from('pubA'), private: Buffer.from('privA') };
+      await store.set({ 'pre-key': { keyA: testKey, keyB: testKey } });
+
+      const ids: string[] = [];
+      for await (const id of store.listIds('pre-key')) ids.push(id);
+
+      expect(ids.sort()).toEqual(['keyA', 'keyB']);
+    });
+
+    it('lists ids of a type from the database without duplicates after flush', async () => {
+      const testKey = { public: Buffer.from('pubB'), private: Buffer.from('privB') };
+      await store.set({ 'pre-key': { keyC: testKey } });
+      await store.forceFlush();
+
+      const store2 = new SignalKeyStore(SESSION_ID, sqliteDb, sqliteClient, mockLogger as any);
+      const ids: string[] = [];
+      for await (const id of store2.listIds('pre-key')) ids.push(id);
+
+      expect(ids).toEqual(['keyC']);
+      await store2.destroy();
+    });
+
+    it('returns only the ids of the requested type', async () => {
+      await store.set({
+        'pre-key': { keyD: { public: Buffer.from('pub'), private: Buffer.from('priv') } },
+        'message-secret': { msg1: { secret: Buffer.from('0123456789abcdef0123456789abcdef') } },
+      });
+      await store.forceFlush();
+
+      const ids: string[] = [];
+      for await (const id of store.listIds('message-secret')) ids.push(id);
+
+      expect(ids).toEqual(['msg1']);
+    });
+
+    it('does not list ids deleted before the flush', async () => {
+      const testKey = { public: Buffer.from('pubE'), private: Buffer.from('privE') };
+      await store.set({ 'pre-key': { keyE: testKey } });
+      await store.forceFlush();
+
+      await store.set({ 'pre-key': { keyE: null } });
+
+      const ids: string[] = [];
+      for await (const id of store.listIds('pre-key')) ids.push(id);
+
+      expect(ids).not.toContain('keyE');
+    });
+  });
+
+  describe('deletes', () => {
+    it('does not return a key deleted before the flush', async () => {
+      const testKey = { public: Buffer.from('pubF'), private: Buffer.from('privF') };
+      await store.set({ 'pre-key': { keyF: testKey } });
+      await store.forceFlush();
+
+      await store.set({ 'pre-key': { keyF: null } });
+
+      const beforeFlush = await store.get('pre-key', ['keyF']);
+      expect(beforeFlush.keyF).toBeUndefined();
+
+      await store.forceFlush();
+
+      const afterFlush = await store.get('pre-key', ['keyF']);
+      expect(afterFlush.keyF).toBeUndefined();
+    });
+
+    it('keeps only the last mutation of a key when set and delete happen before flush', async () => {
+      const testKey = { public: Buffer.from('pubG'), private: Buffer.from('privG') };
+      await store.set({ 'pre-key': { keyG: testKey } });
+      await store.set({ 'pre-key': { keyG: null } });
+      await store.forceFlush();
+
+      const rows = await sqliteDb.select().from(whatsappSessionKeys)
+        .where(eq(whatsappSessionKeys.keyId, 'keyG'));
+      expect(rows.length).toBe(0);
+    });
+  });
+
+  describe('app-state-sync-key', () => {
+    it('revives stored values as AppStateSyncKeyData instances', async () => {
+      const keyData = Buffer.from('app-state-key-bytes');
+      await store.set({
+        'app-state-sync-key': { 'key-1': { keyData } },
+      });
+      await store.forceFlush();
+
+      const result = await store.get('app-state-sync-key', ['key-1']);
+      expect(Buffer.from(result['key-1'].keyData)).toEqual(keyData);
+    });
   });
 });

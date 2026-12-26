@@ -25,7 +25,7 @@
   },
   "dependencies": {
     "@chepibe-personal/shared": "workspace:*",
-    "@whiskeysockets/baileys": "^7.0.0-rc10",
+    "@whiskeysockets/baileys": "^7.3.1",
     "async-mutex": "^0.5.0",
     "groq-sdk": "^0.37.0",
     "node-cache": "^5.1.2",

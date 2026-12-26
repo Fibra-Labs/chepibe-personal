@@ -24,7 +24,7 @@ import {
   SessionStatus,
   BaileysDisconnectCode, TeardownReason,
   Baileys, StateMachineAction,
-  WHATSAPP_JID_SUFFIX, LID_SUFFIX, GROUP_JID_SUFFIX, DEDUP_TTL_SECONDS, RESPONSIVE_THRESHOLD_MS,
+  WHATSAPP_JID_SUFFIX, LID_SUFFIX, GROUP_JID_SUFFIX, DEDUP_TTL_SECONDS, MSG_RETRY_CACHE_TTL_SECONDS, BAILEYS_LOGGER_LEVEL, RESPONSIVE_THRESHOLD_MS,
   MAX_RECONNECT_ATTEMPTS, RECONNECT_BASE_DELAY_MS, RECONNECT_MAX_DELAY_MS,
   QR_TIMEOUT_MS, PAIRING_TIMEOUT_MS,
   ERROR_PREFIX_TIMEOUT_QR, ERROR_PREFIX_TIMEOUT_PAIRING,
@@ -42,6 +42,7 @@ export class WhatsAppSession {
   private reconnectAttempts = 0;
   private reconnectTimeout: NodeJS.Timeout | null = null;
   private processedMessages = new NodeCache({ stdTTL: DEDUP_TTL_SECONDS, useClones: false });
+  private readonly msgRetryCounterCache = new NodeCache({ stdTTL: MSG_RETRY_CACHE_TTL_SECONDS, useClones: false });
   private readonly lidToPhoneCache = new Map<string, string>();
   private abortController: AbortController | null = null;
   private lastActivityAt = new Date();
@@ -495,9 +496,9 @@ export class WhatsAppSession {
 
     const socket = makeWASocket({
       version,
-      logger: this.logger.child({ baileys: true, level: 'silent' }),
-      printQRInTerminal: false,
+      logger: this.logger.child({ baileys: true }, { level: BAILEYS_LOGGER_LEVEL }),
       auth: authState,
+      msgRetryCounterCache: this.msgRetryCounterCache,
     });
 
     socket.ev.on(Baileys.Event.CredsUpdate, () => { void saveCredentials(); });
@@ -596,6 +597,7 @@ export class WhatsAppSession {
     if (deleteData) {
       await this.db.delete(whatsappSessionKeys).where(eq(whatsappSessionKeys.sessionId, this.sessionId));
       await this.db.delete(whatsappSessions).where(eq(whatsappSessions.id, this.sessionId));
+      this.msgRetryCounterCache.flushAll();
     } else {
       await this.db
         .update(whatsappSessions)
