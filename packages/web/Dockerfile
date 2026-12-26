@@ -6,7 +6,7 @@ ARG ALLOWED_PHONE
 # =============================================================================
 # Stage 1: Dependencies
 # =============================================================================
-FROM node:25-slim AS deps
+FROM node:26-slim AS deps
 
 WORKDIR /app
 
@@ -25,7 +25,7 @@ RUN pnpm install --frozen-lockfile
 # =============================================================================
 # Stage 2: Builder
 # =============================================================================
-FROM node:25-slim AS builder
+FROM node:26-slim AS builder
 ARG ALLOWED_PHONE
 
 WORKDIR /app
@@ -71,7 +71,7 @@ RUN pnpm build:web
 # =============================================================================
 # Stage 3: Production Runner
 # =============================================================================
-FROM node:25-slim AS runner
+FROM node:26-slim AS runner
 
 WORKDIR /app
 

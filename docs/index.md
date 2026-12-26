@@ -26,7 +26,7 @@ Che Pibe Personal consta de dos componentes:
 
 ### Requisitos Previos
 
-- Node.js ≥ 25
+- Node.js ≥ 26
 - pnpm ≥ 9
 - Groq API key
 
