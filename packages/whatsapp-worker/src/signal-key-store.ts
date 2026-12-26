@@ -1,4 +1,4 @@
-import { BufferJSON, type SignalDataSet, type SignalDataTypeMap, type SignalKeyStore } from '@whiskeysockets/baileys';
+import { BufferJSON, proto, type SignalDataSet, type SignalDataTypeMap, type SignalKeyStore } from '@whiskeysockets/baileys';
 import type { Client } from '@libsql/client';
 import type { Logger } from 'pino';
 import type { Db } from '@chepibe-personal/shared';
@@ -27,8 +27,20 @@ const MAX_FLUSH_RETRIES = 3;
 const FLUSH_INTERVAL_MS = 2000;
 const MAX_QUEUE_SIZE = 1000;
 
+function cacheKeyOf(type: string, id: string): string {
+  return `${type}:${id}`;
+}
+
+function reviveKey<T extends keyof SignalDataTypeMap>(type: T, value: unknown): SignalDataTypeMap[T] {
+  if (type === 'app-state-sync-key' && value) {
+    return proto.Message.AppStateSyncKeyData.fromObject(value) as unknown as SignalDataTypeMap[T];
+  }
+  return value as SignalDataTypeMap[T];
+}
+
 export class SignalKeyStore implements SignalKeyStore {
   private cache = new Map<string, unknown>();
+  private pendingDeletes = new Set<string>();
   private mutationQueue: KeyMutation[] = [];
   private flushInterval?: NodeJS.Timeout;
   private flushInProgress?: Promise<void>;
@@ -50,7 +62,10 @@ export class SignalKeyStore implements SignalKeyStore {
     const missingIds: string[] = [];
 
     for (const id of ids) {
-      const cacheKey = `${type}:${id}`;
+      const cacheKey = cacheKeyOf(type, id);
+      if (this.pendingDeletes.has(cacheKey)) {
+        continue;
+      }
       const cached = this.cache.get(cacheKey);
       if (cached !== undefined) {
         result[id] = cached as SignalDataTypeMap[T];
@@ -76,9 +91,9 @@ export class SignalKeyStore implements SignalKeyStore {
           );
 
         for (const row of rows) {
-          const cacheKey = `${row.keyType}:${row.keyId}`;
+          const cacheKey = cacheKeyOf(row.keyType, row.keyId);
           const revivedData = row.keyData
-            ? JSON.parse(row.keyData, BufferJSON.reviver)
+            ? reviveKey(type, JSON.parse(row.keyData, BufferJSON.reviver))
             : null;
           this.cache.set(cacheKey, revivedData);
           result[row.keyId] = revivedData as SignalDataTypeMap[T];
@@ -94,12 +109,14 @@ export class SignalKeyStore implements SignalKeyStore {
   async set(data: SignalDataSet): Promise<void> {
     for (const [type, values] of Object.entries(data)) {
       for (const [id, value] of Object.entries(values || {})) {
-        const cacheKey = `${type}:${id}`;
+        const cacheKey = cacheKeyOf(type, id);
         if (value !== null) {
           this.cache.set(cacheKey, value);
+          this.pendingDeletes.delete(cacheKey);
           this.mutationQueue.push({ type, id, value, operation: UPSERT });
         } else {
           this.cache.delete(cacheKey);
+          this.pendingDeletes.add(cacheKey);
           this.mutationQueue.push({ type, id, value: null, operation: DELETE });
         }
       }
@@ -114,6 +131,34 @@ export class SignalKeyStore implements SignalKeyStore {
     }
   }
 
+  async *listIds<T extends keyof SignalDataTypeMap>(type: T): AsyncIterable<string> {
+    const seen = new Set<string>();
+    for (const cacheKey of this.cache.keys()) {
+      if (!cacheKey.startsWith(`${type}:`)) continue;
+      if (this.pendingDeletes.has(cacheKey)) continue;
+      const id = cacheKey.slice(type.length + 1);
+      seen.add(id);
+      yield id;
+    }
+    try {
+      const rows = await this.db.select({ keyId: whatsappSessionKeys.keyId })
+        .from(whatsappSessionKeys)
+        .where(
+          and(
+            eq(whatsappSessionKeys.sessionId, this.sessionId),
+            eq(whatsappSessionKeys.keyType, type as string),
+          ),
+        );
+      for (const row of rows) {
+        if (seen.has(row.keyId)) continue;
+        if (this.pendingDeletes.has(cacheKeyOf(type, row.keyId))) continue;
+        yield row.keyId;
+      }
+    } catch (error) {
+      this.logger.error({ err: error, sessionId: this.sessionId }, 'Failed to list keys from database');
+    }
+  }
+
   async loadFromDB(): Promise<void> {
     try {
       const rows = await this.db.select({
@@ -125,9 +170,9 @@ export class SignalKeyStore implements SignalKeyStore {
         .where(eq(whatsappSessionKeys.sessionId, this.sessionId));
 
       for (const row of rows) {
-        const cacheKey = `${row.keyType}:${row.keyId}`;
+        const cacheKey = cacheKeyOf(row.keyType, row.keyId);
         const revivedData = row.keyData
-          ? JSON.parse(row.keyData, BufferJSON.reviver)
+          ? reviveKey(row.keyType as keyof SignalDataTypeMap, JSON.parse(row.keyData, BufferJSON.reviver))
           : null;
         this.cache.set(cacheKey, revivedData);
       }
@@ -182,11 +227,16 @@ export class SignalKeyStore implements SignalKeyStore {
       return;
     }
 
-    const batch = [...this.mutationQueue];
+    const latestByKey = new Map<string, KeyMutation>();
+    for (const mutation of this.mutationQueue) {
+      latestByKey.set(cacheKeyOf(mutation.type, mutation.id), mutation);
+    }
+    const batch = [...latestByKey.values()];
     this.mutationQueue = [];
 
     try {
       await this.writeBatchToDb(batch);
+      this.releaseFlushedDeletes(batch);
 
       this.consecutiveDbMovedErrors = 0;
       this.logger.debug(
@@ -279,5 +329,16 @@ export class SignalKeyStore implements SignalKeyStore {
     const existingKeys = new Set(this.mutationQueue.map(m => `${m.type}:${m.id}`));
     const toRequeue = batch.filter(m => !existingKeys.has(`${m.type}:${m.id}`));
     this.mutationQueue = [...toRequeue, ...this.mutationQueue];
+  }
+
+  private releaseFlushedDeletes(batch: KeyMutation[]): void {
+    const stillQueued = new Set(this.mutationQueue.map(m => cacheKeyOf(m.type, m.id)));
+    for (const mutation of batch) {
+      if (mutation.operation !== DELETE) continue;
+      const cacheKey = cacheKeyOf(mutation.type, mutation.id);
+      if (!stillQueued.has(cacheKey)) {
+        this.pendingDeletes.delete(cacheKey);
+      }
+    }
   }
 }

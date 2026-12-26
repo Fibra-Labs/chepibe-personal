@@ -25,7 +25,7 @@ export class AudioHandler {
     isGroup = false,
     groupName?: string | null,
   ): Promise<void> {
-    this.logger.info({ messageId, duration, senderJid, ownerPhoneNumber, senderPhoneNumber, pushName, isGroup, groupName }, 'Processing voice message');
+    this.logger.info({ messageId, duration, senderJid, ownerPhoneNumber, senderPhoneNumber, isGroup }, 'Processing voice message');
 
     const ownerJidToUse = `${ownerPhoneNumber}@s.whatsapp.net`;
     const cleanSenderJid = stripDeviceSuffix(senderJid);
@@ -63,7 +63,6 @@ export class AudioHandler {
         recipientJid: ownerJidToUse,
         senderJid: cleanSenderJid,
         isGroup,
-        groupName,
       }, 'Voice message processed and sent to owner');
     } catch (err) {
       this.logger.error({ err, messageId }, 'Failed to process voice message');
